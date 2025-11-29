@@ -25,6 +25,10 @@ class MainWindow(QMainWindow):
         self.ui.setupUi(self)
         # untuk membantu koneksi mongoDB menggunakan mDNS karena tidak cukup cuma dengan bonjour
         self.zeroconf = Zeroconf()
+        self.username = None
+        self.soal = None
+        self.waktu_menjawab = None
+        self.nilai_soal = None
 
         if getattr(sys, 'frozen', False):
             # Jika dijalankan dari file .exe
@@ -596,17 +600,17 @@ class MainWindow(QMainWindow):
 
     #USER_LOGIN
     def loginUser(self):
-        username = self.ui.lineEdit_LoginUsername.text()
+        self.username = self.ui.lineEdit_LoginUsername.text()
         password = self.ui.lineEdit_LoginPassword.text()
 
-        if not username or not password:
+        if not self.username or not password:
             QMessageBox.warning(self, "Input Kosong", "Username dan Password harus diisi.")
             return
 
         try:
             cursor = self.conn.cursor()
             query = "SELECT * FROM student WHERE username = %s AND password = %s"
-            cursor.execute(query, (username, password))
+            cursor.execute(query, (self.username, password))
             result = cursor.fetchone()
             cursor.close()
 
@@ -732,7 +736,7 @@ class MainWindow(QMainWindow):
         if not hasil:
             QMessageBox.warning(self, "Tidak Ditemukan", f"Soal '{soal_name}' tidak ditemukan.")
             return
-    
+        self.soal = hasil["Nama_Soal"]
         soal_dict = hasil.get("soal", {})
         self.radio_group_list = []  # Simpan semua grup radio untuk evaluasi nanti
         
@@ -816,6 +820,7 @@ class MainWindow(QMainWindow):
         benar = 0
         jawaban_user = {}
         hasil_per_soal = [] 
+        self.waktu_menjawab = datetime.now()
 
         for key, group in self.radio_group_list:
             selected_id = group.checkedId()
@@ -841,7 +846,8 @@ class MainWindow(QMainWindow):
                 )   
 
         skor = round((benar / total_soal) * 100)    
-
+        self.nilai_soal = skor
+        self.kirimDataKeServer()
         hasil_html = f"""
         <div style="font-family:'Segoe UI'; font-size:14px;">
             <h3 style="color:#2196F3;">Skor Kamu: {skor}/100</h3>
@@ -860,7 +866,42 @@ class MainWindow(QMainWindow):
         msg.setText(hasil_html)
         msg.setStandardButtons(QMessageBox.Ok)
         msg.exec_()
+    # untuk mengirim data nilai 
+    def kirimDataKeServer(self):
+        try:
+            cursor = self.conn.cursor()
+            # utk mengecek duplikat nama dan soal 
+            cek_query = """
+                SELECT COUNT(*) FROM nilai_soal_user
+                WHERE username = %s AND soal = %s
+            """
+            cursor.execute(cek_query, (self.username, self.soal))
+            jumlah = cursor.fetchone()[0]
 
+            if jumlah > 0:
+                QMessageBox.warning(self, "Peringatan", "data soal ini tidak bisa diisi lagi keculai diizinkan admin ada.")
+                cursor.close()
+                return
+
+            # Query insert ke tabel hasil_soal
+            query = """
+                INSERT INTO nilai_soal_user (username, soal, waktu, nilai)
+                VALUES (%s, %s, %s, %s)
+            """
+
+            # Ambil data dari variabel global class
+            values = (
+                self.username,
+                self.soal,
+                self.waktu_menjawab,
+                self.nilai_soal
+            )
+
+            cursor.execute(query, values)
+            self.conn.commit()
+            cursor.close()
+        except mysql.connector.Error as err:
+            QMessageBox.critical(self, "Error", f"Gagal mengirim data ke server:\n{err}")
 
     # meload nama_soal
     def loadSoalButtons(self,kategori):
